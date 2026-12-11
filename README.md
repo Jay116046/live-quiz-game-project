@@ -107,8 +107,8 @@ ALLOW_IN_MEMORY_FALLBACK=false
 
 # Default Admin Account seeded into MongoDB (change before production)
 ADMIN_USERNAME=admin
-ADMIN_EMAIL=admin@pulsequiz.live
-ADMIN_PASSWORD=Admin@123
+ADMIN_EMAIL=
+ADMIN_PASSWORD=
 ADMIN_JWT_SECRET=change-this-to-a-long-random-secret
 ```
 > **Important for MongoDB Atlas:**
