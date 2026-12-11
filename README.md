@@ -156,7 +156,7 @@ npm run dev
 - `DELETE /api/quizzes/:id` *(Admin)* — Delete a quiz
 - `POST /api/quizzes/seed` *(Admin)* — Insert default dummy quizzes (idempotent)
 - `GET /api/games` *(Admin)* — List recent live/finished sessions & summary stats
-- `POST /api/games` — Create a new live game room (`{ quizId }`)
+- `POST /api/games` *(Admin)* — Create a new live game room (`{ quizId }`)
 - `GET /api/games/:roomCode` — Public room metadata
 - `DELETE /api/games/:roomCode` *(Admin)* — Remove a session and its player/answer records
 

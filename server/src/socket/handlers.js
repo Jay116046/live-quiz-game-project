@@ -1,8 +1,25 @@
-export function registerSocketHandlers(io, engine) {
+import { verifyAdminToken } from '../services/auth.js';
+
+export function registerSocketHandlers(io, engine, { store }) {
   io.on('connection', (socket) => {
     socket.on('host:join', async (payload, ack) => {
       try {
-        const { roomCode, hostToken } = payload || {};
+        const { roomCode, hostToken, adminToken } = payload || {};
+        const decoded = verifyAdminToken(adminToken);
+        if (!decoded || decoded.role !== 'admin') {
+          if (typeof ack === 'function') {
+            ack({ ok: false, code: 'UNAUTHORIZED_HOST', message: 'Admin authentication required.' });
+          }
+          return;
+        }
+        const admin = await store.getAdminById(decoded.sub);
+        if (!admin) {
+          if (typeof ack === 'function') {
+            ack({ ok: false, code: 'UNAUTHORIZED_HOST', message: 'Admin account not found.' });
+          }
+          return;
+        }
+
         const code = String(roomCode || '').trim().toUpperCase();
         const result = await engine.joinAsHost({ roomCode: code, hostToken });
         if (!result.ok) {
@@ -27,6 +44,12 @@ export function registerSocketHandlers(io, engine) {
 
     socket.on('host:start_question', async (payload, ack) => {
       try {
+        if (socket.data.role !== 'host') {
+          if (typeof ack === 'function') {
+            ack({ ok: false, code: 'UNAUTHORIZED_HOST', message: 'Admin host access required.' });
+          }
+          return;
+        }
         const roomCode = String(
           payload?.roomCode || socket.data.roomCode || ''
         )
@@ -45,6 +68,12 @@ export function registerSocketHandlers(io, engine) {
 
     socket.on('host:end_game', async (payload, ack) => {
       try {
+        if (socket.data.role !== 'host') {
+          if (typeof ack === 'function') {
+            ack({ ok: false, code: 'UNAUTHORIZED_HOST', message: 'Admin host access required.' });
+          }
+          return;
+        }
         const roomCode = String(
           payload?.roomCode || socket.data.roomCode || ''
         )

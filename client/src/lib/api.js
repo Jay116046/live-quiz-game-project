@@ -89,10 +89,14 @@ export const api = {
     request('/api/quizzes/seed', { method: 'POST' }, { auth: true }),
 
   createGame: (quizId) =>
-    request('/api/games', {
-      method: 'POST',
-      body: JSON.stringify({ quizId }),
-    }),
+    request(
+      '/api/games',
+      {
+        method: 'POST',
+        body: JSON.stringify({ quizId }),
+      },
+      { auth: true }
+    ),
   getGameInfo: (roomCode) =>
     request(`/api/games/${encodeURIComponent(roomCode.trim().toUpperCase())}`),
   deleteGame: (roomCode) =>

@@ -172,9 +172,30 @@ test('Express API serves quizzes, creates games, and returns room metadata', asy
     const { quizzes } = await quizzesRes.json();
     assert.ok(quizzes.length >= 2);
 
-    const createRes = await fetch(`${baseUrl}/api/games`, {
+    const unauthorizedCreateRes = await fetch(`${baseUrl}/api/games`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ quizId: quizzes[0]._id }),
+    });
+    assert.equal(unauthorizedCreateRes.status, 401);
+
+    const adminCreateLoginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: 'admin',
+        password: 'Admin@123',
+      }),
+    });
+    assert.equal(adminCreateLoginRes.status, 200);
+    const { token: createToken } = await adminCreateLoginRes.json();
+
+    const createRes = await fetch(`${baseUrl}/api/games`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${createToken}`,
+      },
       body: JSON.stringify({ quizId: quizzes[0]._id }),
     });
     assert.equal(createRes.status, 201);

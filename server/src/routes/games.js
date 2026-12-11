@@ -12,7 +12,7 @@ export function createGameRouter({ engine, store, requireAdmin }) {
     }
   });
 
-  router.post('/', async (req, res, next) => {
+  router.post('/', requireAdmin, async (req, res, next) => {
     try {
       const { quizId } = req.body || {};
       if (!quizId) {

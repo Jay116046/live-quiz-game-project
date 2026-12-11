@@ -58,7 +58,7 @@ export async function createAppServer({
 
   const requireAdmin = createRequireAdmin({ store });
   const engine = new GameEngine({ store, io, nowFn });
-  registerSocketHandlers(io, engine);
+  registerSocketHandlers(io, engine, { store });
 
   app.get('/api/health', (_req, res) => {
     res.json({

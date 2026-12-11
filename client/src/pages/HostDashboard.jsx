@@ -19,6 +19,7 @@ import { ConnectionBadge } from '../components/ConnectionBadge.jsx';
 import { CountdownBar } from '../components/CountdownBar.jsx';
 import { OptionGrid } from '../components/OptionGrid.jsx';
 import { Leaderboard } from '../components/Leaderboard.jsx';
+import { getStoredAdminToken } from '../lib/api.js';
 
 export function HostDashboard() {
   const { roomCode: rawCode } = useParams();
@@ -27,6 +28,7 @@ export function HostDashboard() {
   const { socket, connectionState, reconnectTick, emitWithAck } = useSocket();
 
   const hostToken = localStorage.getItem(`quiz_host_${roomCode}`);
+  const adminToken = getStoredAdminToken();
 
   const [gameState, setGameState] = useState(null);
   const [error, setError] = useState('');
@@ -34,10 +36,19 @@ export function HostDashboard() {
   const [copied, setCopied] = useState(false);
   const [showCorrectToHost, setShowCorrectToHost] = useState(false);
 
+  useEffect(() => {
+    if (!adminToken) {
+      navigate('/admin', { replace: true });
+    }
+  }, [adminToken, navigate]);
+
   const syncHost = useCallback(async () => {
-    if (!socket || !hostToken || !roomCode) return;
+    if (!socket || !hostToken || !roomCode || !adminToken) {
+      setError('Admin authentication is required to host a show.');
+      return;
+    }
     try {
-      const res = await emitWithAck('host:join', { roomCode, hostToken });
+      const res = await emitWithAck('host:join', { roomCode, hostToken, adminToken });
       if (!res?.ok) {
         setError(res?.message || 'Unable to authenticate host session.');
         return;
@@ -47,7 +58,7 @@ export function HostDashboard() {
     } catch (err) {
       setError(err.message);
     }
-  }, [socket, hostToken, roomCode, emitWithAck]);
+  }, [socket, hostToken, roomCode, adminToken, emitWithAck]);
 
   useEffect(() => {
     if (connectionState === 'connected') {
