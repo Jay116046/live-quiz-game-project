@@ -1,40 +1,49 @@
-# PulseQuiz Live — Real-Time 9 PM Quiz Game
+# PulseQuiz Live — Real-Time Live Quiz Game
 
-A full-stack, mobile-first **Live Quiz Game** built with **React**, **Tailwind CSS**, **Node.js + Express**, **Socket.IO**, and **MongoDB**.
+A full-stack, mobile-friendly **Live Quiz Show** built with **React**, **Tailwind CSS**, **Node.js + Express**, **Socket.IO**, and **MongoDB**.
 
-A host launches a live room and sends questions one by one; every player receives each question simultaneously on a synchronized **10-second** timer, fast correct answers earn more points (`500–1000` pts), late or duplicate answers are rejected by the server, and players who drop out on patchy networks automatically reconnect without losing their score or progress.
-
----
-
-## Design Note: Scaling to 100,000 Players Answering Simultaneously
-
-If 100,000 players join a 9 PM show on mobile networks and answer the same question within a 10-second window, a single Node process + synchronous MongoDB writes would saturate CPU, sockets, and connection pools. Here is how I would scale this architecture to handle **100,000 concurrent players**:
-
-1. **Horizontally Scaled WebSocket Gateways + Pub/Sub Fan-Out**: Run a fleet of stateless Socket.IO/WebSocket gateway nodes behind an L4/L7 load balancer (with WebSocket sticky sessions or pure WebSocket upgrade). When the host sends a question, the game coordinator publishes a single `question:start` event to **Redis Pub/Sub** (or NATS), and every gateway pod fans it out concurrently over its local ~5k–10k open sockets—eliminating single-node fan-out bottlenecks and delivering the question at the same moment.
-2. **In-Memory Hot Path & Atomic Redis Deduplication**: Never hit MongoDB synchronously on the answer-submission hot path. Keep active question metadata (`startedAt`, `expiresAt`, `correctIndex`) cached in memory on gateway/worker nodes and perform duplicate-answer checks atomically in a **Redis Cluster** (`SETNX ans:{gameId}:{qIdx}:{playerId} 1 EX 60`) before accepting a submission.
-3. **Server-Authoritative Deadlines & Clock-Offset Sync**: Broadcast `serverNow` alongside `questionExpiresAt` so clients compute clock drift and show an accurate countdown regardless of device clock skew. Enforce the 10-second cutoff at the edge gateway using synchronized NTP server time (plus a small configurable network-transit grace window, e.g. 200 ms, while capping scored `elapsedMs` at `10,000 ms`), dropping late packets immediately before queuing.
-4. **Write-Behind Micro-Batching to MongoDB**: Push accepted answer events onto a partitioned stream (**Kafka** or **Redis Streams** partitioned by `gameId`/`playerId`) and let background consumer workers flush them to MongoDB via unordered `bulkWrite` / `insertMany` micro-batches (backed by the unique compound index `{ gameId, questionIndex, playerId }`). This absorbs 100k-write spikes in 10 seconds without exhausting MongoDB connection pools.
-5. **O(log N) Live Leaderboard with Redis Sorted Sets**: Maintain live room scores in a **Redis Sorted Set** (`ZINCRBY lb:{gameId} points playerId`, encoding tie-breaker response time in the fractional score). Fetching the Top 50 (`ZREVRANGE`) and any player's personal rank (`ZREVRANK`) takes microseconds at `N = 100,000`, instead of running a full MongoDB collection sort after every round.
-6. **Patchy-Network Resilience & Thundering Herd Protection**: Issue each player a signed session token (`playerToken`/JWT) stored on the device, use jittered exponential backoff on reconnect (`randomizationFactor`) so 30,000 dropped mobile users don't hammer the gateway at the exact same millisecond, and serve question assets/images via a CDN ahead of `question:start` (or inline lightweight text payloads) so reconnects hydrate state cleanly from Redis/MongoDB in one `game:sync` round-trip.
+A host starts a quiz and sends questions one by one. Every player gets each question at the exact same moment with a **10-second countdown**. Faster correct answers earn more points (`500–1000` pts), late or duplicate answers are blocked by the server, the leaderboard updates after every question, and players who drop out on patchy networks can rejoin without losing their score.
 
 ---
 
-## Implemented Features & Fairness Guarantees
+## 1. Design Note: How to Scale This for 100,000 Concurrent Players
 
-- **Simultaneous Delivery & Clock Sync**: Server stamps `questionStartedAt`, `questionExpiresAt`, and `serverNow`. Clients compute `clockOffset = serverNow - Date.now()` so countdowns stay accurate across mismatched device clocks.
-- **Strict 10-Second Server Cutoff**: Answers arriving after `questionExpiresAt` are rejected with `TIME_EXPIRED`.
-- **Zero Double Answering**: Guarded both in-memory (`Set`) and at the database layer via a compound unique index on `(gameId, questionIndex, playerId)` in `Answer`.
-- **Speed-Weighted Scoring (`500–1000` pts)**:
-  - Wrong or missed answer: `0` pts.
-  - Correct answer: $\text{round}(500 + 500 \times (1 - \text{elapsedMs} / \text{durationMs}))$.
-  - Leaderboard ties are broken by lowest `totalResponseMs`.
-- **Anti-Cheat Payload Stripping**: `correctIndex` is omitted from player payloads while `QUESTION_ACTIVE` and only released on `QUESTION_REVEAL`.
-- **Seamless Reconnect Recovery**: Players store a per-room `playerToken` in `localStorage`. On network drop or page refresh, Socket.IO reconnects with jittered backoff and receives a `game:sync` snapshot restoring score, streak, rank, active question timer, and locked answer state.
-- **Host Studio & Custom Quiz Builder**: Pre-seeded with two ready-to-play quizzes plus a modal UI to create and persist custom quizzes to MongoDB.
+If **100,000 players** join a 9 PM show and answer the same question within a 10-second window, a single Node process writing synchronously to MongoDB would bottleneck on sockets, CPU, and DB connection pools. Here are the 6 architectural pillars to scale this system to 100k simultaneous players:
+
+1. **Horizontally Scaled WebSocket Gateways + Pub/Sub Fan-Out**
+   Run multiple stateless WebSocket/Socket.IO gateway servers behind an L4/L7 load balancer (each holding ~5k–10k open sockets). When the host starts a question, the game coordinator publishes one `question:start` message to **Redis Pub/Sub** (or NATS), and all gateway nodes fan it out simultaneously to their connected players.
+2. **In-Memory Hot Path & Atomic Redis Deduplication**
+   Keep active question data (`startedAt`, `expiresAt`, `correctIndex`) cached in memory and enforce "one answer per player per question" atomically in a **Redis Cluster** (`SETNX ans:{gameId}:{qIdx}:{playerId} 1 EX 60`) instead of hitting MongoDB synchronously for every tap.
+3. **Server-Authoritative Timing & Clock-Offset Sync**
+   Include `serverNow` and `questionExpiresAt` in every question payload so clients adjust for device clock skew. Enforce the 10-second cutoff at the edge gateway using NTP-synced server time (with a small network grace window, e.g. 200 ms, while capping scored elapsed time at `10,000 ms`) and drop expired requests immediately.
+4. **Write-Behind Batching to MongoDB**
+   Push accepted answers into a partitioned stream (**Kafka** or **Redis Streams**) and have background workers flush them into MongoDB via unordered `insertMany` / `bulkWrite` micro-batches (backed by the unique index `{ gameId, questionIndex, playerId }`). This absorbs 100k-write bursts smoothly without exhausting database connections.
+5. **Fast O(log N) Live Leaderboards via Redis Sorted Sets**
+   Track live scores in a **Redis Sorted Set** (`ZINCRBY lb:{gameId} points playerId`, encoding response time in the fractional part for tie-breaking). Fetching the Top 50 (`ZREVRANGE`) or any player's rank (`ZREVRANK`) takes microseconds at 100k scale instead of sorting 100k MongoDB documents after every round.
+6. **Patchy-Network Resilience & Thundering Herd Protection**
+   Store a signed session token (`playerToken`) on the player's phone, reconnect with **jittered exponential backoff** so 30,000 dropped mobile users don't spike the servers at the exact same millisecond, and serve static media via a CDN so reconnects only need one lightweight `game:sync` state payload.
 
 ---
 
-## Tech Stack
+## 2. How the App Works (User Flows)
+
+| Screen | URL | What You Can Do |
+| :--- | :--- | :--- |
+| **Home** | `/` | Join a live quiz with a Room Code + Nickname, or pick a quiz and launch a room as Host. |
+| **Admin Dashboard** | `/admin` | Create, edit, clone, preview, delete, and seed quizzes in MongoDB; view live/past sessions and DB status. |
+| **Host Studio** | `/host/:roomCode` | Share the 6-character Room Code / invite link, monitor connected players & live answer counts, send questions one by one, and view reveal charts + standings. |
+| **Player Arena** | `/play/:roomCode` | Mobile-first answer cards (`A/B/C/D`), server-synced 10s timer, instant answer lock-in, live network status badge, and automatic score/state recovery after drops. |
+
+### Fairness & Anti-Cheat Rules Built In
+- **Simultaneous Start & Clock Sync**: Clients calculate `clockOffset = serverNow - Date.now()` so the 10-second bar matches the server clock.
+- **No Late Answers**: Server rejects any submission arriving after `questionExpiresAt` (`TIME_EXPIRED`).
+- **No Double Answers**: Guarded both in memory and by a MongoDB unique index on `(gameId, questionIndex, playerId)` (`ALREADY_ANSWERED`).
+- **Hidden Answer Keys**: `correctIndex` is never sent to players while a question is active—only during `QUESTION_REVEAL`.
+- **Speed-Based Scoring**: Correct answers earn `500` to `1000` points linearly based on response speed; ties on the leaderboard are broken by lowest total response time.
+
+---
+
+## 3. Tech Stack
 
 - **Frontend**: React 18, Vite, Tailwind CSS, React Router, Socket.IO Client, Lucide Icons
 - **Backend**: Node.js, Express, Socket.IO, Mongoose (MongoDB)
@@ -42,78 +51,128 @@ If 100,000 players join a 9 PM show on mobile networks and answer the same quest
 
 ---
 
-## Project Structure
+## 4. Project Structure
 
 ```text
 live-quiz-game-project/
-├── package.json                 # Root helper scripts (dev, test, build)
-├── scripts/dev.mjs              # Concurrent dev launcher for server + client
+├── package.json                 # Root scripts: install:all, dev, seed, test, build
+├── scripts/dev.mjs              # Runs backend + frontend together cleanly
 ├── server/
-│   ├── .env.example             # Environment template (PORT, MONGODB_URI, CLIENT_ORIGIN)
+│   ├── .env.example             # Environment variable template
 │   ├── src/
-│   │   ├── app.js               # Express + Socket.IO application factory
-│   │   ├── index.js             # Entrypoint with DB connect & graceful shutdown
-│   │   ├── config/db.js         # Mongoose connection + optional dev fallback
-│   │   ├── models/              # Quiz, GameSession, Player, Answer schemas & indexes
+│   │   ├── index.js             # Server entry point (DB connect, HTTP/Socket server)
+│   │   ├── app.js               # Express app, CORS, Socket.IO setup
+│   │   ├── config/db.js         # MongoDB connection (+ optional local fallback)
+│   │   ├── models/              # Quiz, GameSession, Player, Answer schemas
 │   │   ├── routes/              # /api/health, /api/quizzes, /api/games
 │   │   ├── services/
-│   │   │   ├── scoring.js       # Pure speed scoring, window checks & tie-breaker sort
+│   │   │   ├── scoring.js       # Speed scoring, time-window checks, leaderboard sort
 │   │   │   ├── store.js         # MongoDB persistence layer
-│   │   │   ├── gameEngine.js    # Authoritative room state machine & 10s timers
-│   │   │   └── seed.js          # Pre-loaded 9 PM live show quizzes
-│   │   └── socket/handlers.js   # Host & Player real-time Socket.IO handlers
+│   │   │   ├── gameEngine.js    # Authoritative state machine & 10s timers
+│   │   │   └── seed.js          # 4 ready-to-play dummy quizzes + demo show data
+│   │   ├── socket/handlers.js   # Real-time Host & Player Socket.IO events
+│   │   └── scripts/seedAtlas.js # CLI script to seed dummy data into MongoDB
 │   └── tests/                   # Unit & integration tests
 └── client/
-    ├── src/
-    │   ├── context/SocketContext.jsx
-    │   ├── hooks/useServerClock.js
-    │   ├── components/          # ConnectionBadge, CountdownBar, OptionGrid, Leaderboard, QuizBuilderModal
-    │   └── pages/               # HomePage, HostDashboard, PlayerArena
-    └── vite.config.js           # Dev proxy for /api and /socket.io
+    ├── vite.config.js           # Vite dev server + /api & /socket.io proxy
+    └── src/
+        ├── context/SocketContext.jsx
+        ├── hooks/useServerClock.js
+        ├── lib/api.js
+        ├── components/          # CountdownBar, OptionGrid, Leaderboard, QuizBuilderModal, ConnectionBadge
+        └── pages/               # HomePage, AdminDashboard, HostDashboard, PlayerArena
 ```
 
 ---
 
-## Getting Started
+## 5. Step-by-Step Setup Guide
 
 ### Prerequisites
-- **Node.js** `>= 20` (tested on `v24.2.0`)
-- **MongoDB** (local `mongod` on `127.0.0.1:27017` or a MongoDB Atlas URI)
+- **Node.js** `>= 20`
+- **MongoDB** (a free **MongoDB Atlas** cluster or local MongoDB)
 
-### 1. Install Dependencies
+### Step 1: Install All Dependencies
+From the project root (`live-quiz-game-project/`):
 ```bash
 npm run install:all
 ```
 
-### 2. Configure Environment (Optional)
-Copy `server/.env.example` to `server/.env` and update `MONGODB_URI` if using MongoDB Atlas or a custom port:
+### Step 2: Configure Environment Variables
+Create a file named `server/.env` (copying from `server/.env.example`):
 ```env
 PORT=5000
-MONGODB_URI=mongodb://127.0.0.1:27017/live_quiz_game
+MONGODB_URI=mongodb+srv://<username>:<password>@<cluster-url>/live_quiz_game?retryWrites=true&w=majority
 CLIENT_ORIGIN=http://localhost:5173
 ALLOW_IN_MEMORY_FALLBACK=false
-```
-> **Note:** If you start the dev server without a local MongoDB daemon running and `ALLOW_IN_MEMORY_FALLBACK` is not set to `false`, the server logs a warning and activates an in-memory store fallback so you can still test the full real-time flow locally. Set `ALLOW_IN_MEMORY_FALLBACK=false` in production to enforce MongoDB connectivity.
 
-### 3. Run Development Servers
+# Default Admin Account seeded into MongoDB (change before production)
+ADMIN_USERNAME=admin
+ADMIN_EMAIL=admin@pulsequiz.live
+ADMIN_PASSWORD=Admin@123
+ADMIN_JWT_SECRET=change-this-to-a-long-random-secret
+```
+> **Important for MongoDB Atlas:**
+> - Replace `<username>`, `<password>`, and `<cluster-url>` with your real Atlas credentials.
+> - Make sure your current IP address (or `0.0.0.0/0` for development) is allowed under **MongoDB Atlas → Network Access**.
+> - Keep secrets only inside `server/.env` (gitignored), never in `server/.env.example`.
+
+*(Optional: If you want to test locally without MongoDB running, set `ALLOW_IN_MEMORY_FALLBACK=true` in `server/.env`.)*
+
+### Step 3: Seed Dummy Data into MongoDB
+Run the seed script to populate **4 dummy quizzes** (20 questions total) plus a sample completed show (`DEMO9P` with 5 players):
+```bash
+npm run seed
+```
+
+### Step 4: Start the App
 ```bash
 npm run dev
 ```
-- **Frontend**: `http://localhost:5173`
-- **Backend API & Socket.IO**: `http://localhost:5000`
-
-### 4. Run Tests & Production Build
-```bash
-npm test        # Runs backend unit + integration tests
-npm run build   # Builds production React bundle in client/dist
-```
+- **Frontend UI**: `http://localhost:5173`
+- **Admin Dashboard**: `http://localhost:5173/admin`
+- **Backend API Health**: `http://localhost:5000/api/health`
 
 ---
 
-## How to Play / Demo Flow
+## 6. Quick Demo Walkthrough (2 Minutes)
 
-1. Open `http://localhost:5173` in a desktop browser, pick a quiz under **Host a Show**, and click **Launch Live Room**.
-2. Copy the **6-character Room Code** (or click **Copy Join Link**).
-3. Open `http://localhost:5173` (or `/play/<ROOM_CODE>`) in one or more mobile viewports / incognito tabs, enter a nickname, and join.
-4. On the Host Studio, click **Send Question 1**. All connected players receive the question simultaneously with a 10-second countdown.
-5. Refresh or disconnect a player tab mid-question or between rounds—when it reconnects, the player's score, rank, and active question state are restored automatically.
+1. Open `http://localhost:5173/admin` and sign in with the MongoDB Admin account (default: `admin@pulsequiz.live` or `admin` / `Admin@123`), inspect database stats, and create, edit, or seed quizzes.
+2. Click **Host Live** on any quiz (or launch one from the Home page) to get a **6-character Room Code**.
+3. Open `http://localhost:5173` in a second browser tab or mobile viewport, enter the Room Code + a Nickname, and join.
+4. On the Host screen, click **Send Question 1**. Both screens start the synced 10-second timer.
+5. Tap an answer on the Player screen, then try refreshing the player tab mid-question or between rounds—your score, rank, and state are restored automatically.
+
+---
+
+## 7. API & Socket.IO Reference
+
+### REST Endpoints
+- `GET /api/health` — Server status & database mode (`mongodb` or `in-memory-fallback`)
+- `POST /api/admin/login` — Authenticate the MongoDB Admin user (`{ identifier, password }`)
+- `GET /api/admin/overview` *(Admin)* — Full dashboard metrics, DB info, quizzes, and sessions with players
+- `GET /api/quizzes` — List all quizzes
+- `POST /api/quizzes` *(Admin)* — Create a new quiz
+- `PUT /api/quizzes/:id` *(Admin)* — Update an existing quiz
+- `DELETE /api/quizzes/:id` *(Admin)* — Delete a quiz
+- `POST /api/quizzes/seed` *(Admin)* — Insert default dummy quizzes (idempotent)
+- `GET /api/games` *(Admin)* — List recent live/finished sessions & summary stats
+- `POST /api/games` — Create a new live game room (`{ quizId }`)
+- `GET /api/games/:roomCode` — Public room metadata
+- `DELETE /api/games/:roomCode` *(Admin)* — Remove a session and its player/answer records
+
+### Socket.IO Events
+- **Client → Server**: `host:join`, `host:start_question`, `host:end_game`, `player:join`, `player:submit_answer`
+- **Server → Client**: `lobby:update`, `host:lobby_update`, `question:start`, `host:answer_progress`, `question:reveal`, `game:finished`
+
+---
+
+## 8. Running Tests & Build
+
+```bash
+npm test    # Runs backend unit & API integration tests
+npm run build   # Builds the production React + Tailwind bundle in client/dist
+```
+
+### Common Troubleshooting
+- **Port `5000` already in use (`EADDRINUSE`) / `ws proxy socket error`**: Stop any old Node process using port `5000`, or set `PORT=5001` in `server/.env` and start Vite with `VITE_API_TARGET=http://127.0.0.1:5001`.
+- **Atlas connection error on startup**: Verify `server/.env` exists, `<username>`/`<password>` have no `< >` brackets left, and your IP is whitelisted in MongoDB Atlas.

@@ -51,7 +51,7 @@ function validateQuizPayload(body) {
   };
 }
 
-export function createQuizRouter({ store }) {
+export function createQuizRouter({ store, requireAdmin }) {
   const router = Router();
 
   router.get('/', async (_req, res, next) => {
@@ -74,7 +74,7 @@ export function createQuizRouter({ store }) {
     }
   });
 
-  router.post('/seed', async (_req, res, next) => {
+  router.post('/seed', requireAdmin, async (_req, res, next) => {
     try {
       const result = await store.seedDummyQuizzes(DEFAULT_QUIZZES);
       const quizzes = await store.listQuizzes();
@@ -84,7 +84,7 @@ export function createQuizRouter({ store }) {
     }
   });
 
-  router.post('/', async (req, res, next) => {
+  router.post('/', requireAdmin, async (req, res, next) => {
     try {
       const parsed = validateQuizPayload(req.body);
       if (parsed.error) {
@@ -102,7 +102,7 @@ export function createQuizRouter({ store }) {
     }
   });
 
-  router.put('/:id', async (req, res, next) => {
+  router.put('/:id', requireAdmin, async (req, res, next) => {
     try {
       const parsed = validateQuizPayload(req.body);
       if (parsed.error) {
@@ -120,7 +120,7 @@ export function createQuizRouter({ store }) {
     }
   });
 
-  router.delete('/:id', async (req, res, next) => {
+  router.delete('/:id', requireAdmin, async (req, res, next) => {
     try {
       const deleted = await store.deleteQuiz(req.params.id);
       if (!deleted) {

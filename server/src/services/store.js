@@ -5,6 +5,8 @@ import { Quiz } from '../models/Quiz.js';
 import { GameSession } from '../models/GameSession.js';
 import { Player } from '../models/Player.js';
 import { Answer } from '../models/Answer.js';
+import { Admin } from '../models/Admin.js';
+import { hashPassword } from './auth.js';
 
 /**
  * Dual-mode store: uses Mongoose/MongoDB whenever connected, and transparently
@@ -12,6 +14,7 @@ import { Answer } from '../models/Answer.js';
  */
 export function createStore() {
   const mem = {
+    admins: new Map(),
     quizzes: new Map(),
     gamesById: new Map(),
     gamesByCode: new Map(),
@@ -30,11 +33,94 @@ export function createStore() {
 
   return {
     resetMemory() {
+      mem.admins.clear();
       mem.quizzes.clear();
       mem.gamesById.clear();
       mem.gamesByCode.clear();
       mem.playersById.clear();
       mem.answersByKey.clear();
+    },
+
+    async ensureDefaultAdmin({ username, email, displayName, password }) {
+      const cleanUsername = String(username).trim().toLowerCase();
+      const cleanEmail = String(email).trim().toLowerCase();
+      const { salt, passwordHash } = hashPassword(password);
+
+      if (useMongo()) {
+        const count = await Admin.countDocuments();
+        if (count === 0) {
+          const doc = await Admin.create({
+            username: cleanUsername,
+            email: cleanEmail,
+            displayName,
+            role: 'admin',
+            salt,
+            passwordHash,
+          });
+          console.log(`[Auth] Seeded default MongoDB admin: ${cleanEmail}`);
+          return { created: true, admin: clone(doc) };
+        }
+        const existing = await Admin.findOne().lean();
+        return { created: false, admin: clone(existing) };
+      }
+
+      if (mem.admins.size === 0) {
+        const id = randomUUID();
+        const record = {
+          _id: id,
+          username: cleanUsername,
+          email: cleanEmail,
+          displayName,
+          role: 'admin',
+          salt,
+          passwordHash,
+          lastLoginAt: null,
+          createdAt: new Date(),
+        };
+        mem.admins.set(id, record);
+        return { created: true, admin: clone(record) };
+      }
+      return { created: false, admin: clone(Array.from(mem.admins.values())[0]) };
+    },
+
+    async findAdminByIdentifier(identifier) {
+      const key = String(identifier || '').trim().toLowerCase();
+      if (!key) return null;
+      if (useMongo()) {
+        const doc = await Admin.findOne({
+          $or: [{ email: key }, { username: key }],
+        }).lean();
+        return clone(doc);
+      }
+      for (const a of mem.admins.values()) {
+        if (a.email === key || a.username === key) return clone(a);
+      }
+      return null;
+    },
+
+    async getAdminById(adminId) {
+      if (!adminId) return null;
+      if (useMongo()) {
+        if (!mongoose.isValidObjectId(adminId)) return null;
+        const doc = await Admin.findById(adminId).lean();
+        return clone(doc);
+      }
+      return clone(mem.admins.get(String(adminId)));
+    },
+
+    async updateAdminLastLogin(adminId) {
+      if (useMongo()) {
+        const doc = await Admin.findByIdAndUpdate(
+          adminId,
+          { $set: { lastLoginAt: new Date() } },
+          { new: true }
+        ).lean();
+        return clone(doc);
+      }
+      const existing = mem.admins.get(String(adminId));
+      if (!existing) return null;
+      existing.lastLoginAt = new Date();
+      return clone(existing);
     },
 
     async ensureDefaultQuizzes(seedQuizzes) {
@@ -515,6 +601,151 @@ export function createStore() {
         if (key.startsWith(`${gid}:`)) mem.answersByKey.delete(key);
       }
       return true;
+    },
+
+    async getAdminFullOverview() {
+      const quizzes = await this.listQuizzes();
+      const totalQuestions = quizzes.reduce(
+        (sum, q) => sum + (q.questions?.length || 0),
+        0
+      );
+
+      if (useMongo()) {
+        const [
+          sessions,
+          totalSessions,
+          activeSessions,
+          finishedSessions,
+          totalPlayers,
+          totalAnswers,
+        ] = await Promise.all([
+          GameSession.find().sort({ createdAt: -1 }).limit(30).lean(),
+          GameSession.countDocuments(),
+          GameSession.countDocuments({ status: { $ne: 'FINISHED' } }),
+          GameSession.countDocuments({ status: 'FINISHED' }),
+          Player.countDocuments(),
+          Answer.countDocuments(),
+        ]);
+
+        const gameIds = sessions.map((s) => String(s._id));
+        const [players, answers] = gameIds.length
+          ? await Promise.all([
+              Player.find({ gameId: { $in: gameIds } })
+                .sort({ score: -1, totalResponseMs: 1 })
+                .lean(),
+              Answer.find({ gameId: { $in: gameIds } }, { gameId: 1 }).lean(),
+            ])
+          : [[], []];
+
+        const playersByGame = new Map();
+        for (const p of players) {
+          const gid = String(p.gameId);
+          if (!playersByGame.has(gid)) playersByGame.set(gid, []);
+          playersByGame.get(gid).push({
+            playerId: String(p._id),
+            nickname: p.nickname,
+            score: p.score,
+            correctCount: p.correctCount,
+            streak: p.streak,
+            totalResponseMs: p.totalResponseMs,
+            isConnected: Boolean(p.isConnected),
+          });
+        }
+
+        const answerCountByGame = new Map();
+        for (const a of answers) {
+          const gid = String(a.gameId);
+          answerCountByGame.set(gid, (answerCountByGame.get(gid) || 0) + 1);
+        }
+
+        return {
+          counts: {
+            quizzes: quizzes.length,
+            totalQuestions,
+            sessions: totalSessions,
+            activeSessions,
+            finishedSessions,
+            players: totalPlayers,
+            answers: totalAnswers,
+          },
+          quizzes,
+          sessions: sessions.map((s) => {
+            const gid = String(s._id);
+            const list = playersByGame.get(gid) || [];
+            return {
+              _id: gid,
+              roomCode: s.roomCode,
+              quizId: s.quizId,
+              quizTitle: s.quizTitle,
+              status: s.status,
+              currentQuestionIndex: s.currentQuestionIndex,
+              playerCount: list.length,
+              connectedCount: list.filter((p) => p.isConnected).length,
+              answerCount: answerCountByGame.get(gid) || 0,
+              topPlayer: list[0]
+                ? { nickname: list[0].nickname, score: list[0].score }
+                : null,
+              players: list,
+              createdAt: s.createdAt,
+              finishedAt: s.finishedAt,
+            };
+          }),
+        };
+      }
+
+      const allSessions = Array.from(mem.gamesById.values()).sort(
+        (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
+      );
+      const activeSessions = allSessions.filter((s) => s.status !== 'FINISHED').length;
+
+      return {
+        counts: {
+          quizzes: quizzes.length,
+          totalQuestions,
+          sessions: allSessions.length,
+          activeSessions,
+          finishedSessions: allSessions.length - activeSessions,
+          players: mem.playersById.size,
+          answers: mem.answersByKey.size,
+        },
+        quizzes,
+        sessions: allSessions.slice(0, 30).map((s) => {
+          const gid = String(s._id);
+          const list = Array.from(mem.playersById.values())
+            .filter((p) => p.gameId === gid)
+            .sort((a, b) => b.score - a.score || a.totalResponseMs - b.totalResponseMs)
+            .map((p) => ({
+              playerId: String(p._id),
+              nickname: p.nickname,
+              score: p.score,
+              correctCount: p.correctCount,
+              streak: p.streak,
+              totalResponseMs: p.totalResponseMs,
+              isConnected: Boolean(p.isConnected),
+            }));
+          let answerCount = 0;
+          for (const key of mem.answersByKey.keys()) {
+            if (key.startsWith(`${gid}:`)) answerCount += 1;
+          }
+          return {
+            _id: gid,
+            roomCode: s.roomCode,
+            quizId: s.quizId,
+            quizTitle: s.quizTitle,
+            status: s.status,
+            currentQuestionIndex: s.currentQuestionIndex,
+            playerCount: list.length,
+            connectedCount: list.filter((p) => p.isConnected).length,
+            answerCount,
+            topPlayer: list[0]
+              ? { nickname: list[0].nickname, score: list[0].score }
+              : null,
+            players: list,
+            createdAt: s.createdAt,
+            finishedAt: s.finishedAt,
+          };
+        }),
+      };
     },
   };
 }

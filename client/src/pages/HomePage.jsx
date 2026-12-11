@@ -4,7 +4,6 @@ import {
   Zap,
   Users,
   Radio,
-  Plus,
   ArrowRight,
   Clock,
   ShieldCheck,
@@ -12,7 +11,6 @@ import {
   LayoutDashboard,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
-import { QuizBuilderModal } from '../components/QuizBuilderModal.jsx';
 import { ConnectionBadge } from '../components/ConnectionBadge.jsx';
 import { useSocket } from '../context/SocketContext.jsx';
 
@@ -33,7 +31,6 @@ export function HomePage() {
   const [loadingQuizzes, setLoadingQuizzes] = useState(true);
   const [hostError, setHostError] = useState('');
   const [creatingGame, setCreatingGame] = useState(false);
-  const [builderOpen, setBuilderOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -96,14 +93,6 @@ export function HomePage() {
     } finally {
       setCreatingGame(false);
     }
-  }
-
-  function handleQuizCreated(newQuiz) {
-    setQuizzes((prev) => [
-      { ...newQuiz, questionCount: newQuiz.questions?.length || 0 },
-      ...prev,
-    ]);
-    setSelectedQuizId(newQuiz._id);
   }
 
   return (
@@ -243,14 +232,13 @@ export function HomePage() {
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setBuilderOpen(true)}
+              <Link
+                to="/admin"
                 className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/25"
               >
-                <Plus className="h-3.5 w-3.5" />
-                Create Quiz
-              </button>
+                <LayoutDashboard className="h-3.5 w-3.5" />
+                Manage Quizzes
+              </Link>
             </div>
 
             {hostError && (
@@ -311,12 +299,6 @@ export function HomePage() {
           </section>
         </div>
       </main>
-
-      <QuizBuilderModal
-        isOpen={builderOpen}
-        onClose={() => setBuilderOpen(false)}
-        onCreated={handleQuizCreated}
-      />
     </div>
   );
 }

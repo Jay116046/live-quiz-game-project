@@ -204,6 +204,13 @@ export const DEFAULT_QUIZZES = [
   },
 ];
 
+export const DEFAULT_ADMIN = {
+  username: process.env.ADMIN_USERNAME || 'admin',
+  email: process.env.ADMIN_EMAIL || 'admin@pulsequiz.live',
+  displayName: 'Quiz Show Admin',
+  password: process.env.ADMIN_PASSWORD || 'Admin@123',
+};
+
 export const DEMO_SHOW_PLAYERS = [
   { nickname: 'AaravSpeed', score: 5420, correctCount: 6, streak: 6, totalResponseMs: 9200 },
   { nickname: 'MayaLogic', score: 4980, correctCount: 6, streak: 4, totalResponseMs: 14100 },

@@ -188,10 +188,56 @@ test('Express API serves quizzes, creates games, and returns room metadata', asy
     assert.equal(roomInfo.roomCode, created.roomCode);
     assert.equal(roomInfo.status, 'LOBBY');
 
-    // Admin quiz CRUD: create -> update -> delete
-    const createQuizRes = await fetch(`${baseUrl}/api/quizzes`, {
+    // Protected admin endpoints reject unauthenticated callers
+    const unauthOverview = await fetch(`${baseUrl}/api/admin/overview`);
+    assert.equal(unauthOverview.status, 401);
+
+    const unauthCreateQuiz = await fetch(`${baseUrl}/api/quizzes`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Blocked', questions: [] }),
+    });
+    assert.equal(unauthCreateQuiz.status, 401);
+
+    // Wrong password rejected
+    const badLogin = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'admin', password: 'WrongPassword' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    // Valid MongoDB/store admin login succeeds
+    const loginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: 'admin@pulsequiz.live',
+        password: process.env.ADMIN_PASSWORD || 'Admin@123',
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token, admin } = await loginRes.json();
+    assert.ok(token);
+    assert.equal(admin.role, 'admin');
+
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+
+    const overviewRes = await fetch(`${baseUrl}/api/admin/overview`, {
+      headers: authHeaders,
+    });
+    assert.equal(overviewRes.status, 200);
+    const overview = await overviewRes.json();
+    assert.ok(overview.counts.quizzes >= 4);
+    assert.ok(overview.sessions.some((s) => s.roomCode === created.roomCode));
+
+    // Admin quiz CRUD: create -> update -> seed -> delete
+    const createQuizRes = await fetch(`${baseUrl}/api/quizzes`, {
+      method: 'POST',
+      headers: authHeaders,
       body: JSON.stringify({
         title: 'Admin Test Quiz',
         category: 'Admin',
@@ -210,7 +256,7 @@ test('Express API serves quizzes, creates games, and returns room metadata', asy
 
     const updateQuizRes = await fetch(`${baseUrl}/api/quizzes/${newQuiz._id}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         title: 'Admin Test Quiz Updated',
         category: 'Admin',
@@ -221,23 +267,30 @@ test('Express API serves quizzes, creates games, and returns room metadata', asy
     const { quiz: updatedQuiz } = await updateQuizRes.json();
     assert.equal(updatedQuiz.title, 'Admin Test Quiz Updated');
 
-    const seedRes = await fetch(`${baseUrl}/api/quizzes/seed`, { method: 'POST' });
+    const seedRes = await fetch(`${baseUrl}/api/quizzes/seed`, {
+      method: 'POST',
+      headers: authHeaders,
+    });
     assert.equal(seedRes.status, 200);
     const seedData = await seedRes.json();
     assert.equal(seedData.insertedCount, 0);
 
-    const gamesListRes = await fetch(`${baseUrl}/api/games`);
+    const gamesListRes = await fetch(`${baseUrl}/api/games`, {
+      headers: authHeaders,
+    });
     assert.equal(gamesListRes.status, 200);
     const gamesList = await gamesListRes.json();
     assert.ok(gamesList.sessions.some((s) => s.roomCode === created.roomCode));
 
     const delGameRes = await fetch(`${baseUrl}/api/games/${created.roomCode}`, {
       method: 'DELETE',
+      headers: authHeaders,
     });
     assert.equal(delGameRes.status, 200);
 
     const delQuizRes = await fetch(`${baseUrl}/api/quizzes/${newQuiz._id}`, {
       method: 'DELETE',
+      headers: authHeaders,
     });
     assert.equal(delQuizRes.status, 200);
   } finally {

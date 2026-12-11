@@ -2,7 +2,12 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { connectDatabase, disconnectDatabase } from '../config/db.js';
 import { createStore } from '../services/store.js';
-import { DEFAULT_QUIZZES, DEMO_SHOW_PLAYERS } from '../services/seed.js';
+import {
+  DEFAULT_ADMIN,
+  DEFAULT_QUIZZES,
+  DEMO_SHOW_PLAYERS,
+} from '../services/seed.js';
+import { Admin } from '../models/Admin.js';
 import { Quiz } from '../models/Quiz.js';
 import { GameSession } from '../models/GameSession.js';
 import { Player } from '../models/Player.js';
@@ -20,6 +25,7 @@ async function seedAtlas() {
 
   try {
     await Promise.all([
+      Admin.syncIndexes(),
       Quiz.syncIndexes(),
       GameSession.syncIndexes(),
       Player.syncIndexes(),
@@ -27,6 +33,13 @@ async function seedAtlas() {
     ]);
 
     const store = createStore();
+    const adminRes = await store.ensureDefaultAdmin(DEFAULT_ADMIN);
+    console.log(
+      adminRes.created
+        ? `[Seed] Created MongoDB admin user: ${adminRes.admin.email} (username: ${adminRes.admin.username})`
+        : `[Seed] MongoDB admin already exists: ${adminRes.admin.email}`
+    );
+
     const quizResult = await store.seedDummyQuizzes(DEFAULT_QUIZZES);
     console.log(
       `[Seed] Quizzes ready: ${quizResult.insertedCount} newly inserted (${quizResult.totalCount} total).`
@@ -64,7 +77,6 @@ async function seedAtlas() {
             lastSeenAt: new Date(now - 45_000),
           });
 
-          // Record sample answer for Q0 so answers collection also has demo data
           await Answer.create({
             gameId: session._id,
             questionIndex: 0,
@@ -87,15 +99,17 @@ async function seedAtlas() {
       );
     }
 
-    const [quizzesCount, sessionsCount, playersCount, answersCount] =
+    const [adminsCount, quizzesCount, sessionsCount, playersCount, answersCount] =
       await Promise.all([
+        Admin.countDocuments(),
         Quiz.countDocuments(),
         GameSession.countDocuments(),
         Player.countDocuments(),
         Answer.countDocuments(),
       ]);
 
-    console.log('[Seed] MongoDB Atlas collection totals:', {
+    console.log('[Seed] MongoDB collection totals:', {
+      admins: adminsCount,
       quizzes: quizzesCount,
       gamesessions: sessionsCount,
       players: playersCount,

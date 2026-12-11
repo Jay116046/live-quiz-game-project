@@ -1,9 +1,9 @@
 import { Router } from 'express';
 
-export function createGameRouter({ engine, store }) {
+export function createGameRouter({ engine, store, requireAdmin }) {
   const router = Router();
 
-  router.get('/', async (_req, res, next) => {
+  router.get('/', requireAdmin, async (_req, res, next) => {
     try {
       const overview = await store.listGameSessionsWithStats(25);
       return res.json(overview);
@@ -37,7 +37,7 @@ export function createGameRouter({ engine, store }) {
     }
   });
 
-  router.delete('/:roomCode', async (req, res, next) => {
+  router.delete('/:roomCode', requireAdmin, async (req, res, next) => {
     try {
       const deleted = await engine.deleteRoom(req.params.roomCode);
       if (!deleted) {

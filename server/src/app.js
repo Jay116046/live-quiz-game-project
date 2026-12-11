@@ -4,9 +4,10 @@ import cors from 'cors';
 import { Server as SocketIOServer } from 'socket.io';
 import { createStore } from './services/store.js';
 import { GameEngine } from './services/gameEngine.js';
-import { DEFAULT_QUIZZES } from './services/seed.js';
+import { DEFAULT_ADMIN, DEFAULT_QUIZZES } from './services/seed.js';
 import { createQuizRouter } from './routes/quizzes.js';
 import { createGameRouter } from './routes/games.js';
+import { createAdminRouter, createRequireAdmin } from './routes/admin.js';
 import { registerSocketHandlers } from './socket/handlers.js';
 import { isDbConnected, isMemoryMode } from './config/db.js';
 
@@ -53,7 +54,9 @@ export async function createAppServer({
 
   const store = createStore();
   await store.ensureDefaultQuizzes(DEFAULT_QUIZZES);
+  await store.ensureDefaultAdmin(DEFAULT_ADMIN);
 
+  const requireAdmin = createRequireAdmin({ store });
   const engine = new GameEngine({ store, io, nowFn });
   registerSocketHandlers(io, engine);
 
@@ -69,8 +72,9 @@ export async function createAppServer({
     });
   });
 
-  app.use('/api/quizzes', createQuizRouter({ store }));
-  app.use('/api/games', createGameRouter({ engine, store }));
+  app.use('/api/admin', createAdminRouter({ store, requireAdmin }));
+  app.use('/api/quizzes', createQuizRouter({ store, requireAdmin }));
+  app.use('/api/games', createGameRouter({ engine, store, requireAdmin }));
 
   app.use((err, _req, res, _next) => {
     const status =
