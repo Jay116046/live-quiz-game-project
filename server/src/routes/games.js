@@ -1,0 +1,53 @@
+import { Router } from 'express';
+
+export function createGameRouter({ engine, store }) {
+  const router = Router();
+
+  router.get('/', async (_req, res, next) => {
+    try {
+      const overview = await store.listGameSessionsWithStats(25);
+      return res.json(overview);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/', async (req, res, next) => {
+    try {
+      const { quizId } = req.body || {};
+      if (!quizId) {
+        return res.status(400).json({ error: 'quizId is required.' });
+      }
+      const created = await engine.createGame({ quizId });
+      return res.status(201).json(created);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/:roomCode', async (req, res, next) => {
+    try {
+      const info = await engine.getPublicGameInfo(req.params.roomCode);
+      if (!info) {
+        return res.status(404).json({ error: 'Game room not found.' });
+      }
+      return res.json(info);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.delete('/:roomCode', async (req, res, next) => {
+    try {
+      const deleted = await engine.deleteRoom(req.params.roomCode);
+      if (!deleted) {
+        return res.status(404).json({ error: 'Game room not found.' });
+      }
+      return res.json({ deleted: true });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  return router;
+}
